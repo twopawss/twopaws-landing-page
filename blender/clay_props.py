@@ -4,11 +4,11 @@ Renders each prop on a transparent background:
   <out_dir>/prop-paw.webp, prop-bone.webp, prop-ball.webp, prop-bowl.webp,
   and for /claus: prop-letter.webp, prop-gift.webp, prop-heart.webp
 
-Run headless:
+Run headless (on Windows with the Store build, call blender-launcher.exe with the same arguments):
   /Applications/Blender.app/Contents/MacOS/Blender -b -P blender/clay_props.py -- <out_dir> [samples] [size_px] [only,these,props]
 """
 import bpy, sys, os
-from math import radians, cos, sin, pi
+from math import radians, cos, sin, pi, sqrt
 
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 OUT_DIR = argv[0] if argv else "//"
@@ -160,10 +160,102 @@ parts = [box(PURPLE, (0, 0, 0), (1.5, 1.5, 1.3)),
          ball(YELLOW, (0, 0, 0.74), 0.14)]
 PROPS["gift"] = group("gift", parts, rot=(0, 0, 28))
 
-# heart: for the pets a letter helps
-parts = [ball(PINK, (-0.37, 0, 0.26), (0.53, 0.42, 0.53)), ball(PINK, (0.37, 0, 0.26), (0.53, 0.42, 0.53)),
-         box(PINK, (0, 0, -0.11), (1.05, 0.72, 1.05), rot=(0, 45, 0), bevel=0.16)]   # two rounds on a diamond
-PROPS["heart"] = group("heart", parts, rot=(6, -10, 0))
+# heart: for the pets a letter helps.
+# One piece of puffed clay: take a heart outline, solve a soap-bubble (Poisson) height over it so the
+# lobes, the notch and the tip all swell smoothly, then mirror it front and back.
+def puffy_heart(mat, width=2.0, thickness=0.9, rays=360, rings=90):
+    import numpy as np
+    import bmesh
+
+    # outline: the classic heart curve, smoothed so the tip and notch are soft like pressed clay
+    t = np.linspace(0, 2 * pi, rays, endpoint=False)
+    ox = 16 * np.sin(t) ** 3
+    oy = 13 * np.cos(t) - 5 * np.cos(2 * t) - 2 * np.cos(3 * t) - np.cos(4 * t)
+    for _ in range(12):
+        ox = (np.roll(ox, 1) + ox * 2 + np.roll(ox, -1)) / 4
+        oy = (np.roll(oy, 1) + oy * 2 + np.roll(oy, -1)) / 4
+    ox -= (ox.max() + ox.min()) / 2
+    oy -= (oy.max() + oy.min()) / 2
+    k = width / (ox.max() - ox.min())
+    ox, oy = ox * k, oy * k
+
+    # height field on a grid: laplacian(h) = -1 inside, h = 0 outside
+    n = 360
+    pad = 0.04
+    xs = np.linspace(ox.min() - pad, ox.max() + pad, n)
+    ys = np.linspace(oy.min() - pad, oy.max() + pad, n)
+    gx, gy = np.meshgrid(xs, ys)
+    inside = np.zeros_like(gx, dtype=bool)
+    x0, y0, x1, y1 = ox, oy, np.roll(ox, -1), np.roll(oy, -1)
+    for a, b, c, d in zip(x0, y0, x1, y1):           # even-odd point in polygon
+        crosses = ((b > gy) != (d > gy)) & (gx < (c - a) * (gy - b) / (d - b + 1e-12) + a)
+        inside ^= crosses
+    hstep = xs[1] - xs[0]
+    h = np.zeros_like(gx)
+    for _ in range(6000):
+        h[1:-1, 1:-1] = (h[:-2, 1:-1] + h[2:, 1:-1] + h[1:-1, :-2] + h[1:-1, 2:] + hstep * hstep) / 4
+        h[~inside] = 0
+    h /= h.max()
+
+    def sample(px, py):
+        fx = (px - xs[0]) / hstep
+        fy = (py - ys[0]) / hstep
+        i, j = int(fx), int(fy)
+        u, v = fx - i, fy - j
+        return (h[j, i] * (1 - u) * (1 - v) + h[j, i + 1] * u * (1 - v)
+                + h[j + 1, i] * (1 - u) * v + h[j + 1, i + 1] * u * v)
+
+    # mesh: rings from a centre point out to the outline, front (-Y) and back (+Y)
+    cx, cy = 0.0, 0.05 * width
+    bm = bmesh.new()
+
+    # the grid is coarse right at the rim, so near the edge let the height fall off linearly along each
+    # ray from a reading taken a little inside: sqrt of that gives a rim that rolls round with no seam
+    RIM = 0.82
+
+    def depth(px0, py0, s):
+        if s >= 1:
+            return 0.0
+        if s <= RIM:
+            hv = sample(cx + s * (px0 - cx), cy + s * (py0 - cy))
+        else:
+            hv = sample(cx + RIM * (px0 - cx), cy + RIM * (py0 - cy)) * (1 - s) / (1 - RIM)
+        return thickness / 2 * sqrt(max(hv, 0.0))
+
+    front_c = bm.verts.new((cx, -depth(cx, cy, 0), cy))
+    back_c = bm.verts.new((cx, depth(cx, cy, 0), cy))
+    front, back = [], []
+    for r in range(1, rings + 1):
+        s = (r / rings) ** 0.7                          # denser rings near the rim, where it curves most
+        fr, br = [], []
+        for px0, py0 in zip(ox, oy):
+            px, py = cx + s * (px0 - cx), cy + s * (py0 - cy)
+            d = depth(px0, py0, s)
+            fv = bm.verts.new((px, -d, py))
+            fr.append(fv)
+            br.append(fv if r == rings else bm.verts.new((px, d, py)))
+        front.append(fr)
+        back.append(br)
+    for c, layers, flip in ((front_c, front, False), (back_c, back, True)):
+        for i in range(rays):
+            j = (i + 1) % rays
+            f = (c, layers[0][i], layers[0][j])
+            bm.faces.new(f[::-1] if flip else f)
+            for r in range(rings - 1):
+                q = (layers[r][i], layers[r + 1][i], layers[r + 1][j], layers[r][j])
+                if len(set(q)) == 4:
+                    bm.faces.new(q[::-1] if flip else q)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    me = bpy.data.meshes.new("heart")
+    bm.to_mesh(me)
+    bm.free()
+    o = bpy.data.objects.new("heart", me)
+    scene.collection.objects.link(o)
+    o.modifiers.new("smooth", "SUBSURF").render_levels = 1
+    return finish(o, mat)
+
+
+PROPS["heart"] = group("heart", [puffy_heart(PINK)], rot=(4, -14, 6))
 
 # camera and soft studio light
 target = bpy.data.objects.new("target", None)
@@ -204,8 +296,14 @@ scene.cycles.samples = SAMPLES
 scene.cycles.use_denoising = True
 try:
     prefs = bpy.context.preferences.addons["cycles"].preferences
-    prefs.compute_device_type = "METAL"
-    prefs.get_devices()
+    for backend in ("METAL", "OPTIX", "CUDA", "HIP", "ONEAPI"):
+        try:
+            prefs.compute_device_type = backend
+        except TypeError:
+            continue
+        prefs.get_devices()
+        if any(d.type == backend for d in prefs.devices):
+            break
     for d in prefs.devices:
         d.use = True
     scene.cycles.device = "GPU"
