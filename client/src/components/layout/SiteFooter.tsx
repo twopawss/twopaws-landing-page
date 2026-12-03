@@ -2,9 +2,6 @@ import {
   ANDROID_STORE_URL,
   COMPANY_ADDRESS_TEXT,
   COMPANY_LEGAL_NAME,
-  CONTACT_EMAIL,
-  CONTACT_PHONE,
-  CONTACT_PHONE_DISPLAY,
   FACEBOOK_URL,
   INSTAGRAM_URL,
   IOS_STORE_URL,
@@ -27,8 +24,6 @@ const columns = [
     title: "Support",
     links: [
       { href: "/contact/", label: "Contact us" },
-      { href: `mailto:${CONTACT_EMAIL}`, label: CONTACT_EMAIL },
-      { href: `tel:${CONTACT_PHONE}`, label: CONTACT_PHONE_DISPLAY },
       { href: "/shipping-and-returns/", label: "Shipping & Returns" },
       { href: "/privacy/", label: "Privacy Policy" },
       { href: "/terms/", label: "Terms & Conditions" },
